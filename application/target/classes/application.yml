@@ -1,0 +1,21 @@
+server:
+  port: 8080
+spring:
+  application:
+    name: analytics-api
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  metrics:
+    tags:
+      application: analytics-api
+info:
+  app:
+    name: Enterprise Analytics Demo
+    version: 1.0.0

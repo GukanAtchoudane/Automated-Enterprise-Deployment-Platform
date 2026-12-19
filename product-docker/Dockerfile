@@ -8,7 +8,7 @@
 # See build-scripts/ for wrappers around these commands.
 
 # ---- shared base for the two JVM components ----
-FROM openjdk:11-jre-slim AS jvm-base
+FROM eclipse-temurin:11-jre AS jvm-base
 RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 RUN groupadd -g 1001 appgroup && useradd -r -u 1001 -g appgroup appuser
 WORKDIR /app
@@ -29,19 +29,32 @@ COPY target/analytics-data-processor-*.jar app.jar
 RUN chown -R appuser:appgroup /app
 USER appuser
 ENV JAVA_OPTS="-XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0"
-ENTRYPOINT ["sh", "-c", "java ${JAVA_OPTS} -jar app.jar"]
+ENTRYPOINT ["java", "-XX:+UseContainerSupport", "-jar", "app.jar", "--processor.enabled=true"]
 
 # ---- webapp target (static nginx, no JVM) ----
 FROM nginx:1.21-alpine AS webapp
-RUN addgroup -g 1001 -S appgroup && adduser -S appuser -u 1001 -G appgroup
+
+RUN addgroup -g 1001 -S appgroup && \
+    adduser -S appuser -u 1001 -G appgroup
+
 COPY nginx.conf /etc/nginx/nginx.conf
 COPY mime.types /etc/nginx/mime.types
 COPY dist/ /usr/share/nginx/html/
+
 RUN rm -f /etc/nginx/conf.d/default.conf && \
-    chown -R appuser:appgroup /usr/share/nginx/html && \
+    mkdir -p /tmp/client_temp \
+             /tmp/proxy_temp \
+             /tmp/fastcgi_temp \
+             /tmp/uwsgi_temp \
+             /tmp/scgi_temp && \
+    chown -R appuser:appgroup /usr/share/nginx/html /tmp && \
     chmod -R 755 /usr/share/nginx/html
+
 USER appuser
+
 EXPOSE 8080
+
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
   CMD curl -f http://localhost:8080/health || exit 1
+
 CMD ["nginx", "-g", "daemon off;"]

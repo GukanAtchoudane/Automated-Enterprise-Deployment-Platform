@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project name="maven-antrun-" default="main">
+  <target name="main">
+    <copy file="/home/Devops/AEDP-Project/Automated-Enterprise-Deployment-Platform/application/target/analytics-api-1.0.0.jar" tofile="/home/Devops/AEDP-Project/Automated-Enterprise-Deployment-Platform/application/target/analytics-data-processor-1.0.0.jar" />
+  </target>
+</project>

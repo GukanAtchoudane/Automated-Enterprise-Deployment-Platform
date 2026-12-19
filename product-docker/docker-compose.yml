@@ -1,0 +1,32 @@
+
+services:
+  analytics-api:
+    image: analytics-api:v1
+    container_name: analytics-api
+    restart: unless-stopped
+    ports:
+      - "8081:8080"
+    networks:
+      - aedp-network
+
+  analytics-web:
+    image: analytics-web:v2
+    container_name: analytics-web
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    depends_on:
+      - analytics-api
+    networks:
+      - aedp-network
+
+  analytics-data-processor:
+    image: analytics-data-processor:v1
+    container_name: analytics-data-processor
+    restart: unless-stopped
+    networks:
+      - aedp-network
+
+networks:
+  aedp-network:
+    external: true
