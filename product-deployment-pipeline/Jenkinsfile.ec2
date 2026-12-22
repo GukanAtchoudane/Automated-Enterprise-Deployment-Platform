@@ -195,61 +195,60 @@ pipeline {
                         "${DEPLOY_USER}@${DEPLOY_HOST}" \
                         "ECR_REGISTRY='${ECR_REGISTRY}' IMAGE_TAG='${BUILD_NUMBER}' AWS_REGION='${AWS_REGION}' bash -s" <<'REMOTE'
 
-                    set -e
+set -e
 
-                    cd /home/Devops/AEDP-Project/Automated-Enterprise-Deployment-Platform
+cd /home/Devops/AEDP-Project/Automated-Enterprise-Deployment-Platform
 
-                    echo "Authenticating with Amazon ECR..."
+echo "Authenticating with Amazon ECR..."
 
-                    aws ecr get-login-password --region "$AWS_REGION" |
-                        docker login --username AWS --password-stdin "$ECR_REGISTRY"
+aws ecr get-login-password --region "$AWS_REGION" |
+    docker login --username AWS --password-stdin "$ECR_REGISTRY"
 
-                    echo "Pulling application images..."
+echo "Pulling application images..."
 
-                    docker compose -f product-docker/docker-compose.yml pull
+docker compose -f product-docker/docker-compose.yml pull
 
-                    echo "Deploying updated containers..."
+echo "Deploying updated containers..."
 
-                    docker compose -f product-docker/docker-compose.yml up -d --remove-orphans
+docker compose -f product-docker/docker-compose.yml up -d --remove-orphans
 
-                    echo "Checking API health..."
+echo "Checking API health..."
 
-                    API_HEALTHY=false
+API_HEALTHY=false
 
-                    for i in $(seq 1 30)
-                    do
-                        if curl -fsS http://localhost:8081/actuator/health
-                        then
-                            API_HEALTHY=true
-                            echo "API is healthy!"
-                            break
-                        fi
+for i in $(seq 1 30)
+do
+    if curl -fsS http://localhost:8081/actuator/health
+    then
+        API_HEALTHY=true
+        echo "API is healthy!"
+        break
+    fi
 
-                        sleep 5
-                    done
+    sleep 5
+done
 
-                    if [ "$API_HEALTHY" != "true" ]
-                    then
-                        echo "API health check failed!"
+if [ "$API_HEALTHY" != "true" ]
+then
+    echo "API health check failed!"
 
-                        docker compose -f product-docker/docker-compose.yml logs --tail=100
+    docker compose -f product-docker/docker-compose.yml logs --tail=100
 
-                        exit 1
-                    fi
+    exit 1
+fi
 
-                    echo "Checking frontend..."
+echo "Checking frontend..."
 
-                    curl -f http://localhost:8080/ >/dev/null
+curl -f http://localhost:8080/ >/dev/null
 
-                    echo "Frontend is responding!"
+echo "Frontend is responding!"
 
-                    echo "Checking container status..."
+echo "Checking container status..."
 
-                    docker compose -f product-docker/docker-compose.yml ps
+docker compose -f product-docker/docker-compose.yml ps
 
-                    echo "AEDP deployment completed successfully!"
-
-                    REMOTE
+echo "AEDP deployment completed successfully!"
+REMOTE
                 '''
             }
         }
