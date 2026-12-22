@@ -1,7 +1,8 @@
+
 pipeline {
     agent {
-  label 'aedp-agent'
- }
+        label 'aedp-agent'
+    }
 
     options {
         timestamps()
@@ -13,6 +14,7 @@ pipeline {
     }
 
     stages {
+
         stage('Checkout') {
             steps {
                 checkout scm
@@ -140,8 +142,7 @@ pipeline {
                 '''
             }
         }
-    }
-       
+
         stage('Deploy to Application EC2') {
             steps {
                 sh '''
@@ -153,21 +154,24 @@ pipeline {
                     DEPLOY_HOST="172.31.32.108"
                     DEPLOY_DIR="/home/Devops/AEDP-Project/Automated-Enterprise-Deployment-Platform"
 
+                    echo "Checking SSH key..."
+
                     test -r "$SSH_KEY"
 
-                    echo "Copying Docker Compose configuration..."
+                    echo "Copying Docker Compose file..."
 
                     scp -i "$SSH_KEY" \
                         -o StrictHostKeyChecking=accept-new \
                         product-docker/docker-compose.yml \
                         "${DEPLOY_USER}@${DEPLOY_HOST}:${DEPLOY_DIR}/product-docker/docker-compose.yml"
 
-                    echo "Deploying AEDP images..."
+                    echo "Starting remote deployment..."
 
                     ssh -i "$SSH_KEY" \
                         -o StrictHostKeyChecking=accept-new \
                         "${DEPLOY_USER}@${DEPLOY_HOST}" \
                         "ECR_REGISTRY='${ECR_REGISTRY}' IMAGE_TAG='${BUILD_NUMBER}' AWS_REGION='${AWS_REGION}' bash -s" <<'REMOTE'
+
                     set -e
 
                     cd /home/Devops/AEDP-Project/Automated-Enterprise-Deployment-Platform
@@ -177,42 +181,56 @@ pipeline {
                     aws ecr get-login-password --region "$AWS_REGION" |
                         docker login --username AWS --password-stdin "$ECR_REGISTRY"
 
-                    echo "Pulling latest application images..."
+                    echo "Pulling application images..."
 
                     docker compose -f product-docker/docker-compose.yml pull
 
-                    echo "Starting updated containers..."
+                    echo "Deploying updated containers..."
 
                     docker compose -f product-docker/docker-compose.yml up -d --remove-orphans
 
                     echo "Checking API health..."
 
-                    for i in $(seq 1 30); do
-                        if curl -fsS http://localhost:8081/actuator/health; then
+                    API_HEALTHY=false
+
+                    for i in $(seq 1 30)
+                    do
+                        if curl -fsS http://localhost:8081/actuator/health
+                        then
+                            API_HEALTHY=true
                             echo "API is healthy!"
                             break
-                        fi
-
-                        if [ "$i" -eq 30 ]; then
-                            echo "API health check failed."
-                            docker compose -f product-docker/docker-compose.yml logs --tail=100
-                            exit 1
                         fi
 
                         sleep 5
                     done
 
+                    if [ "$API_HEALTHY" != "true" ]
+                    then
+                        echo "API health check failed!"
+
+                        docker compose -f product-docker/docker-compose.yml logs --tail=100
+
+                        exit 1
+                    fi
+
                     echo "Checking frontend..."
 
                     curl -f http://localhost:8080/ >/dev/null
 
-                    echo "AEDP deployment successful!"
+                    echo "Frontend is responding!"
+
+                    echo "Checking container status..."
+
                     docker compose -f product-docker/docker-compose.yml ps
-REMOTE
+
+                    echo "AEDP deployment completed successfully!"
+
+                    REMOTE
                 '''
             }
         }
-
+    }
 
     post {
         always {
@@ -221,11 +239,12 @@ REMOTE
         }
 
         success {
-            echo 'AEDP build, test, Docker build and ECR push completed successfully.'
+            echo 'AEDP CI/CD pipeline completed successfully!'
+            echo 'Maven build, Docker build, ECR push and EC2 deployment successful.'
         }
 
         failure {
-            echo 'Pipeline failed. Check the failed stage in the Jenkins console output.'
+            echo 'AEDP pipeline failed. Check the failed stage in Jenkins console output.'
         }
     }
 }
