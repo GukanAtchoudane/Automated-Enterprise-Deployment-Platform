@@ -1,0 +1,157 @@
+pipeline {
+    agent any
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+    }
+
+    environment {
+        AWS_REGION = 'us-east-1'
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+                sh 'echo "Source code checked out successfully"'
+            }
+        }
+
+        stage('Maven Build and Test') {
+            steps {
+                dir('application') {
+                    sh '''
+                        set -e
+                        echo "Building and testing Maven application..."
+                        mvn -B clean package
+                    '''
+                }
+            }
+        }
+
+        stage('Prepare Docker Build Context') {
+            steps {
+                sh '''
+                    set -e
+
+                    mkdir -p product-docker/target
+
+                    cp application/target/analytics-api-*.jar \
+                       product-docker/target/analytics-api-1.0.0.jar
+
+                    cp application/target/analytics-data-processor-*.jar \
+                       product-docker/target/analytics-data-processor-1.0.0.jar
+
+                    echo "Docker build context prepared:"
+                    ls -lh product-docker/target/
+                    ls -lh product-docker/dist/
+                '''
+            }
+        }
+
+        stage('Build Docker Images') {
+            steps {
+                dir('product-docker') {
+                    sh '''
+                        set -e
+                        chmod +x build-scripts/*.sh
+                        ./build-scripts/build-all.sh ${BUILD_NUMBER}
+                    '''
+                }
+            }
+        }
+
+        stage('Login to Amazon ECR') {
+            steps {
+                sh '''
+                    set -e
+
+                    ACCOUNT_ID=$(aws sts get-caller-identity \
+                        --query Account --output text)
+
+                    ECR_REGISTRY="${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+
+                    echo "AWS Account: ${ACCOUNT_ID}"
+                    echo "ECR Registry: ${ECR_REGISTRY}"
+
+                    for REPO in analytics-api analytics-web analytics-data-processor
+                    do
+                        if ! aws ecr describe-repositories \
+                            --repository-names "$REPO" \
+                            --region "$AWS_REGION" >/dev/null 2>&1
+                        then
+                            aws ecr create-repository \
+                                --repository-name "$REPO" \
+                                --image-scanning-configuration scanOnPush=true \
+                                --region "$AWS_REGION"
+                        fi
+                    done
+
+                    aws ecr get-login-password --region "$AWS_REGION" |
+                        docker login --username AWS --password-stdin "$ECR_REGISTRY"
+
+                    echo "$ECR_REGISTRY" > ecr-registry.txt
+                '''
+            }
+        }
+
+        stage('Push Images to ECR') {
+            steps {
+                sh '''
+                    set -e
+
+                    ECR_REGISTRY=$(cat ecr-registry.txt)
+
+                    for IMAGE in analytics-api analytics-web analytics-data-processor
+                    do
+                        docker tag "${IMAGE}:${BUILD_NUMBER}" \
+                            "${ECR_REGISTRY}/${IMAGE}:${BUILD_NUMBER}"
+
+                        docker tag "${IMAGE}:${BUILD_NUMBER}" \
+                            "${ECR_REGISTRY}/${IMAGE}:latest"
+
+                        docker push "${ECR_REGISTRY}/${IMAGE}:${BUILD_NUMBER}"
+                        docker push "${ECR_REGISTRY}/${IMAGE}:latest"
+                    done
+
+                    echo "All three images pushed successfully."
+                '''
+            }
+        }
+
+        stage('Verify ECR Images') {
+            steps {
+                sh '''
+                    set -e
+
+                    for REPO in analytics-api analytics-web analytics-data-processor
+                    do
+                        echo "Images in ${REPO}:"
+
+                        aws ecr describe-images \
+                            --repository-name "$REPO" \
+                            --region "$AWS_REGION" \
+                            --query 'imageDetails[*].imageTags' \
+                            --output table
+                    done
+                '''
+            }
+        }
+    }
+
+    post {
+        always {
+            archiveArtifacts artifacts: 'application/target/*.jar,application/target/surefire-reports/**',
+                             allowEmptyArchive: true
+        }
+
+        success {
+            echo 'AEDP build, test, Docker build and ECR push completed successfully.'
+        }
+
+        failure {
+            echo 'Pipeline failed. Check the failed stage in the Jenkins console output.'
+        }
+    }
+}
