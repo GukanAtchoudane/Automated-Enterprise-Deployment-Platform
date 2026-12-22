@@ -1,5 +1,7 @@
 pipeline {
-    agent any
+    agent {
+  label 'aedp-agent'
+ }
 
     options {
         timestamps()
