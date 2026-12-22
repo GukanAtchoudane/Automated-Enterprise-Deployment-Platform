@@ -141,6 +141,78 @@ pipeline {
             }
         }
     }
+       
+        stage('Deploy to Application EC2') {
+            steps {
+                sh '''
+                    set -e
+
+                    ECR_REGISTRY=$(cat ecr-registry.txt)
+                    SSH_KEY="/var/lib/jenkins/.ssh/aedp_deploy_key"
+                    DEPLOY_USER="Devops"
+                    DEPLOY_HOST="172.31.32.108"
+                    DEPLOY_DIR="/home/Devops/AEDP-Project/Automated-Enterprise-Deployment-Platform"
+
+                    test -r "$SSH_KEY"
+
+                    echo "Copying Docker Compose configuration..."
+
+                    scp -i "$SSH_KEY" \
+                        -o StrictHostKeyChecking=accept-new \
+                        product-docker/docker-compose.yml \
+                        "${DEPLOY_USER}@${DEPLOY_HOST}:${DEPLOY_DIR}/product-docker/docker-compose.yml"
+
+                    echo "Deploying AEDP images..."
+
+                    ssh -i "$SSH_KEY" \
+                        -o StrictHostKeyChecking=accept-new \
+                        "${DEPLOY_USER}@${DEPLOY_HOST}" \
+                        "ECR_REGISTRY='${ECR_REGISTRY}' IMAGE_TAG='${BUILD_NUMBER}' AWS_REGION='${AWS_REGION}' bash -s" <<'REMOTE'
+                    set -e
+
+                    cd /home/Devops/AEDP-Project/Automated-Enterprise-Deployment-Platform
+
+                    echo "Authenticating with Amazon ECR..."
+
+                    aws ecr get-login-password --region "$AWS_REGION" |
+                        docker login --username AWS --password-stdin "$ECR_REGISTRY"
+
+                    echo "Pulling latest application images..."
+
+                    docker compose -f product-docker/docker-compose.yml pull
+
+                    echo "Starting updated containers..."
+
+                    docker compose -f product-docker/docker-compose.yml up -d --remove-orphans
+
+                    echo "Checking API health..."
+
+                    for i in $(seq 1 30); do
+                        if curl -fsS http://localhost:8081/actuator/health; then
+                            echo "API is healthy!"
+                            break
+                        fi
+
+                        if [ "$i" -eq 30 ]; then
+                            echo "API health check failed."
+                            docker compose -f product-docker/docker-compose.yml logs --tail=100
+                            exit 1
+                        fi
+
+                        sleep 5
+                    done
+
+                    echo "Checking frontend..."
+
+                    curl -f http://localhost:8080/ >/dev/null
+
+                    echo "AEDP deployment successful!"
+                    docker compose -f product-docker/docker-compose.yml ps
+REMOTE
+                '''
+            }
+        }
+
 
     post {
         always {
