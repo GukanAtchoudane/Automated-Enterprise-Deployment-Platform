@@ -1,7 +1,6 @@
-
 services:
   analytics-api:
-    image: analytics-api:v1
+    image: ${ECR_REGISTRY}/analytics-api:${IMAGE_TAG}
     container_name: analytics-api
     restart: unless-stopped
     ports:
@@ -10,7 +9,7 @@ services:
       - aedp-network
 
   analytics-web:
-    image: analytics-web:v2
+    image: ${ECR_REGISTRY}/analytics-web:${IMAGE_TAG}
     container_name: analytics-web
     restart: unless-stopped
     ports:
@@ -21,7 +20,7 @@ services:
       - aedp-network
 
   analytics-data-processor:
-    image: analytics-data-processor:v1
+    image: ${ECR_REGISTRY}/analytics-data-processor:${IMAGE_TAG}
     container_name: analytics-data-processor
     restart: unless-stopped
     networks:
