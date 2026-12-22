@@ -124,6 +124,7 @@ pipeline {
             }
         }
 
+        
         stage('Verify ECR Images') {
             steps {
                 sh '''
@@ -131,17 +132,39 @@ pipeline {
 
                     for REPO in analytics-api analytics-web analytics-data-processor
                     do
-                        echo "Images in ${REPO}:"
+                        echo "=================================="
+                        echo "Verifying ECR repository: ${REPO}"
+                        echo "=================================="
 
-                        aws ecr describe-images \
+                        TAGS=$(aws ecr list-images \
                             --repository-name "$REPO" \
                             --region "$AWS_REGION" \
-                            --query 'imageDetails[*].imageTags' \
-                            --output table
+                            --query 'imageIds[?imageTag!=null].imageTag' \
+                            --output text)
+
+                        if [ -z "$TAGS" ]; then
+                            echo "ERROR: No tagged images found in ${REPO}"
+                            exit 1
+                        fi
+
+                        echo "Available image tags:"
+                        echo "$TAGS"
+
+                        echo "Verifying latest tag..."
+
+                        if ! echo "$TAGS" | grep -qw latest; then
+                            echo "ERROR: latest tag missing in ${REPO}"
+                            exit 1
+                        fi
+
+                        echo "${REPO} verification successful."
                     done
+
+                    echo "All three ECR repositories verified successfully."
                 '''
             }
         }
+
 
         stage('Deploy to Application EC2') {
             steps {
