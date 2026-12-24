@@ -1,1 +1,57 @@
 .DS_Store
+
+# Terraform generated files
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.plan
+crash.log
+crash.*.log
+
+# Terraform variable files containing environment-specific values
+*.tfvars
+*.tfvars.json
+
+# Backup files
+*.backup
+*.bak
+*~
+
+# Temporary files
+wget-log
+*.tmp
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Terraform generated files
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.plan
+crash.log
+crash.*.log
+
+# Terraform variable files containing environment-specific values
+*.tfvars
+*.tfvars.json
+
+# Backup files
+*.backup
+*.bak
+*~
+
+# Temporary files
+wget-log
+*.tmp
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key

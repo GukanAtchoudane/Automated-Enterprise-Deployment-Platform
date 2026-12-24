@@ -18,6 +18,8 @@ resource "aws_eks_cluster" "this" {
   role_arn = aws_iam_role.eks_cluster.arn
   version  = var.k8s_version
 
+  depends_on = [aws_iam_role_policy_attachment.eks_cluster_policy]
+
   vpc_config {
     subnet_ids              = var.private_subnet_ids
     endpoint_private_access = true
@@ -45,6 +47,12 @@ resource "aws_eks_node_group" "this" {
   node_role_arn   = aws_iam_role.eks_node.arn
   subnet_ids      = var.private_subnet_ids
 
+  depends_on = [
+    aws_iam_role_policy_attachment.eks_node_worker_policy,
+    aws_iam_role_policy_attachment.eks_node_cni_policy,
+    aws_iam_role_policy_attachment.eks_node_ecr_readonly
+  ]
+
   scaling_config {
     desired_size = each.value.desired_size
     max_size     = each.value.max_size
@@ -55,7 +63,16 @@ resource "aws_eks_node_group" "this" {
   capacity_type  = each.value.capacity_type
 
   labels = merge(each.value.labels, { component = each.key })
-  taint  = each.value.taints
+
+  dynamic "taint" {
+    for_each = each.value.taints
+
+    content {
+      key    = taint.value.key
+      value  = taint.value.value
+      effect = taint.value.effect
+    }
+  }
 
   update_config {
     max_unavailable_percentage = 33

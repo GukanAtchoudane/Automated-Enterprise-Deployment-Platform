@@ -121,30 +121,43 @@ pipeline {
             }
         }
 
+
         stage('6. Trivy Security Scan') {
             steps {
                 sh '''
                     set -e
 
-                    echo "Scanning API image..."
-                    trivy image \
+                    export TMPDIR=/var/tmp/trivy-tmp
+                    cd /var/tmp/trivy-tmp
+
+                    echo "========== API IMAGE SCAN =========="
+
+                    trivy --config /dev/null \
+                      --cache-dir /home/jenkins/.cache/trivy \
+                      image \
                       --exit-code 1 \
                       --severity HIGH,CRITICAL \
                       "analytics-api:${BUILD_NUMBER}"
 
-                    echo "Scanning Web image..."
-                    trivy image \
+                    echo "========== WEB IMAGE SCAN =========="
+
+                    trivy --config /dev/null \
+                      --cache-dir /home/jenkins/.cache/trivy \
+                      image \
                       --exit-code 1 \
                       --severity HIGH,CRITICAL \
                       "analytics-web:${BUILD_NUMBER}"
 
-                    echo "Scanning Data Processor image..."
-                    trivy image \
+                    echo "========== DATA PROCESSOR SCAN =========="
+
+                    trivy --config /dev/null \
+                      --cache-dir /home/jenkins/.cache/trivy \
+                      image \
                       --exit-code 1 \
                       --severity HIGH,CRITICAL \
                       "analytics-data-processor:${BUILD_NUMBER}"
 
-                    echo "All image security scans passed."
+                    echo "All three security scans passed."
                 '''
             }
         }

@@ -5,9 +5,9 @@ vpc_cidr           = "10.10.0.0/16"
 az_count           = 2
 single_nat_gateway = true
 
-k8s_version               = "1.27"
+k8s_version               = "1.37"
 eks_public_access_enabled = true
-eks_public_access_cidrs   = ["0.0.0.0/0"] # dev only - tighten for shared/stage use
+eks_public_access_cidrs   = ["32.198.11.175/32"]
 
 node_groups = {
   general = {
