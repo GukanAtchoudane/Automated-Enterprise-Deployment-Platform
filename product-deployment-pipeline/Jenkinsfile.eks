@@ -1,0 +1,405 @@
+
+pipeline {
+    agent any
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '10'))
+        timeout(time: 90, unit: 'MINUTES')
+    }
+
+    environment {
+        AWS_REGION = 'us-east-1'
+        EKS_CLUSTER = 'analytics-dev'
+        K8S_NAMESPACE = 'analytics'
+        AWS_ACCOUNT_ID = ''
+        ECR_REGISTRY = ''
+    }
+
+    stages {
+
+        stage('1. Checkout') {
+            steps {
+                checkout scm
+                echo 'AEDP source code checked out.'
+            }
+        }
+
+        stage('2. AWS Authentication') {
+            steps {
+                script {
+                    env.AWS_ACCOUNT_ID = sh(
+                        script: 'aws sts get-caller-identity --query Account --output text',
+                        returnStdout: true
+                    ).trim()
+
+                    env.ECR_REGISTRY =
+                        "${env.AWS_ACCOUNT_ID}.dkr.ecr.${env.AWS_REGION}.amazonaws.com"
+
+                    echo "AWS Account: ${env.AWS_ACCOUNT_ID}"
+                    echo "ECR Registry: ${env.ECR_REGISTRY}"
+                }
+
+                sh '''
+                    aws eks describe-cluster \
+                      --name "$EKS_CLUSTER" \
+                      --region "$AWS_REGION" \
+                      --query 'cluster.status' \
+                      --output text
+
+                    aws eks update-kubeconfig \
+                      --name "$EKS_CLUSTER" \
+                      --region "$AWS_REGION"
+
+                    kubectl get nodes
+                '''
+            }
+        }
+
+        stage('3. Maven Build and Test') {
+            steps {
+                dir('application') {
+                    sh '''
+                        set -e
+
+                        echo "Building AEDP application..."
+
+                        mvn -B clean verify
+
+                        echo "Build artifacts:"
+                        ls -lh target/*.jar
+                    '''
+
+                    junit(
+                        testResults: 'target/surefire-reports/*.xml',
+                        allowEmptyResults: true
+                    )
+
+                    archiveArtifacts(
+                        artifacts: 'target/*.jar',
+                        fingerprint: true
+                    )
+                }
+            }
+        }
+
+        stage('4. Prepare Docker Context') {
+            steps {
+                sh '''
+                    set -e
+
+                    mkdir -p product-docker/target
+
+                    cp application/target/analytics-api-*.jar \
+                       product-docker/target/analytics-api-1.0.0.jar
+
+                    cp application/target/analytics-data-processor-*.jar \
+                       product-docker/target/analytics-data-processor-1.0.0.jar
+
+                    echo "Docker build context:"
+                    ls -lh product-docker/target/
+                    ls -lh product-docker/dist/
+                '''
+            }
+        }
+
+        stage('5. Build Docker Images') {
+            steps {
+                dir('product-docker') {
+                    sh '''
+                        set -e
+
+                        chmod +x build-scripts/*.sh
+
+                        ./build-scripts/build-all.sh "$BUILD_NUMBER"
+
+                        docker images | grep -E \
+                          'analytics-api|analytics-web|analytics-data-processor'
+                    '''
+                }
+            }
+        }
+
+        stage('6. Trivy Security Scan') {
+            steps {
+                sh '''
+                    set -e
+
+                    echo "Scanning API image..."
+                    trivy image \
+                      --exit-code 1 \
+                      --severity HIGH,CRITICAL \
+                      "analytics-api:${BUILD_NUMBER}"
+
+                    echo "Scanning Web image..."
+                    trivy image \
+                      --exit-code 1 \
+                      --severity HIGH,CRITICAL \
+                      "analytics-web:${BUILD_NUMBER}"
+
+                    echo "Scanning Data Processor image..."
+                    trivy image \
+                      --exit-code 1 \
+                      --severity HIGH,CRITICAL \
+                      "analytics-data-processor:${BUILD_NUMBER}"
+
+                    echo "All image security scans passed."
+                '''
+            }
+        }
+
+        stage('7. Push Images to Amazon ECR') {
+            steps {
+                sh '''
+                    set -e
+
+                    aws ecr get-login-password \
+                      --region "$AWS_REGION" |
+                      docker login \
+                      --username AWS \
+                      --password-stdin "$ECR_REGISTRY"
+
+                    for IMAGE in analytics-api analytics-web analytics-data-processor
+                    do
+                        docker tag \
+                          "${IMAGE}:${BUILD_NUMBER}" \
+                          "${ECR_REGISTRY}/${IMAGE}:${BUILD_NUMBER}"
+
+                        docker push \
+                          "${ECR_REGISTRY}/${IMAGE}:${BUILD_NUMBER}"
+                    done
+
+                    echo "All images pushed to ECR."
+                '''
+            }
+        }
+
+        stage('8. Verify ECR Images') {
+            steps {
+                sh '''
+                    set -e
+
+                    for IMAGE in analytics-api analytics-web analytics-data-processor
+                    do
+                        echo "Verifying ${IMAGE}:${BUILD_NUMBER}"
+
+                        aws ecr describe-images \
+                          --repository-name "$IMAGE" \
+                          --image-ids imageTag="$BUILD_NUMBER" \
+                          --region "$AWS_REGION" \
+                          --query 'imageDetails[0].imageTags' \
+                          --output text
+                    done
+                '''
+            }
+        }
+
+        stage('9. Deploy to Amazon EKS') {
+            steps {
+                sh '''
+                    set -eu
+
+                    echo "Capturing current deployment images..."
+
+                    API_PREV=$(kubectl get deployment analytics-api \
+                      -n "$K8S_NAMESPACE" \
+                      -o jsonpath='{.spec.template.spec.containers[0].image}')
+
+                    WEB_PREV=$(kubectl get deployment analytics-web \
+                      -n "$K8S_NAMESPACE" \
+                      -o jsonpath='{.spec.template.spec.containers[0].image}')
+
+                    PROCESSOR_PREV=$(kubectl get deployment analytics-data-processor \
+                      -n "$K8S_NAMESPACE" \
+                      -o jsonpath='{.spec.template.spec.containers[0].image}')
+
+                    echo "Previous API: $API_PREV"
+                    echo "Previous Web: $WEB_PREV"
+                    echo "Previous Processor: $PROCESSOR_PREV"
+
+                    rollback() {
+                        echo "Deployment failed. Starting rollback..."
+
+                        kubectl set image deployment/analytics-api \
+                          analytics-api="$API_PREV" \
+                          -n "$K8S_NAMESPACE"
+
+                        kubectl set image deployment/analytics-web \
+                          analytics-web="$WEB_PREV" \
+                          -n "$K8S_NAMESPACE"
+
+                        kubectl set image deployment/analytics-data-processor \
+                          analytics-data-processor="$PROCESSOR_PREV" \
+                          -n "$K8S_NAMESPACE"
+
+                        kubectl rollout status deployment/analytics-api \
+                          -n "$K8S_NAMESPACE" --timeout=300s
+
+                        kubectl rollout status deployment/analytics-web \
+                          -n "$K8S_NAMESPACE" --timeout=300s
+
+                        kubectl rollout status deployment/analytics-data-processor \
+                          -n "$K8S_NAMESPACE" --timeout=300s
+
+                        echo "Rollback completed."
+                    }
+
+                    echo "Deploying build ${BUILD_NUMBER}..."
+
+                    if ! kubectl set image deployment/analytics-api \
+                      analytics-api="${ECR_REGISTRY}/analytics-api:${BUILD_NUMBER}" \
+                      -n "$K8S_NAMESPACE"; then
+                        rollback
+                        exit 1
+                    fi
+
+                    if ! kubectl set image deployment/analytics-web \
+                      analytics-web="${ECR_REGISTRY}/analytics-web:${BUILD_NUMBER}" \
+                      -n "$K8S_NAMESPACE"; then
+                        rollback
+                        exit 1
+                    fi
+
+                    if ! kubectl set image deployment/analytics-data-processor \
+                      analytics-data-processor="${ECR_REGISTRY}/analytics-data-processor:${BUILD_NUMBER}" \
+                      -n "$K8S_NAMESPACE"; then
+                        rollback
+                        exit 1
+                    fi
+
+                    echo "Waiting for Kubernetes rollouts..."
+
+                    if ! kubectl rollout status deployment/analytics-api \
+                      -n "$K8S_NAMESPACE" --timeout=300s; then
+                        rollback
+                        exit 1
+                    fi
+
+                    if ! kubectl rollout status deployment/analytics-web \
+                      -n "$K8S_NAMESPACE" --timeout=300s; then
+                        rollback
+                        exit 1
+                    fi
+
+                    if ! kubectl rollout status deployment/analytics-data-processor \
+                      -n "$K8S_NAMESPACE" --timeout=300s; then
+                        rollback
+                        exit 1
+                    fi
+
+                    echo "EKS deployment completed."
+                '''
+            }
+        }
+
+        stage('10. Application Smoke Tests') {
+            steps {
+                sh '''
+                    set -e
+
+                    echo "Checking API health..."
+
+                    kubectl port-forward \
+                      -n "$K8S_NAMESPACE" \
+                      svc/analytics-api 18081:8080 \
+                      >/tmp/aedp-api-portforward.log 2>&1 &
+
+                    PF_PID=$!
+
+                    cleanup() {
+                        kill "$PF_PID" 2>/dev/null || true
+                    }
+
+                    trap cleanup EXIT
+
+                    API_OK=false
+
+                    for i in $(seq 1 30)
+                    do
+                        if curl -fsS \
+                          http://127.0.0.1:18081/actuator/health
+                        then
+                            API_OK=true
+                            break
+                        fi
+
+                        sleep 3
+                    done
+
+                    if [ "$API_OK" != "true" ]; then
+                        echo "API health check failed."
+                        cat /tmp/aedp-api-portforward.log
+                        exit 1
+                    fi
+
+                    echo "API health check passed."
+
+                    echo "Checking frontend..."
+
+                    WEB_LB=$(kubectl get service analytics-web \
+                      -n "$K8S_NAMESPACE" \
+                      -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+
+                    if [ -z "$WEB_LB" ]; then
+                        echo "Web LoadBalancer hostname unavailable."
+                        exit 1
+                    fi
+
+                    curl -fsS --retry 10 --retry-delay 10 \
+                      --retry-connrefused \
+                      "http://${WEB_LB}/" \
+                      -o /dev/null
+
+                    echo "Frontend health check passed."
+                '''
+            }
+        }
+
+        stage('11. Final Deployment Verification') {
+            steps {
+                sh '''
+                    echo "========== DEPLOYMENTS =========="
+
+                    kubectl get deployments -n "$K8S_NAMESPACE"
+
+                    echo "========== PODS =========="
+
+                    kubectl get pods -n "$K8S_NAMESPACE" -o wide
+
+                    echo "========== SERVICES =========="
+
+                    kubectl get services -n "$K8S_NAMESPACE"
+
+                    echo "========== DEPLOYED IMAGES =========="
+
+                    kubectl get deployments -n "$K8S_NAMESPACE" \
+                      -o custom-columns='NAME:.metadata.name,IMAGE:.spec.template.spec.containers[0].image'
+                '''
+            }
+        }
+    }
+
+    post {
+        success {
+            echo """
+            ========================================
+            AEDP CI/CD PIPELINE SUCCESSFUL
+            Build: ${env.BUILD_NUMBER}
+            Environment: analytics-dev
+            EKS: ${env.EKS_CLUSTER}
+            ========================================
+            """
+        }
+
+        failure {
+            echo 'AEDP pipeline failed. Check the failed stage and Jenkins console log.'
+        }
+
+        always {
+            sh '''
+                docker image prune -f || true
+            '''
+        }
+    }
+}
